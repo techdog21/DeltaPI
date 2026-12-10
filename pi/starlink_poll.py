@@ -46,7 +46,10 @@ ALERT_LABELS = {
 def poll_once():
     state = {"timestamp": datetime.now(timezone.utc).isoformat(), "ok": False}
     try:
-        status, _obstruction, alerts = starlink_grpc.status_data()
+        # Newer starlink-grpc-tools return a 4th group (software update), so
+        # index instead of unpacking to work with both versions.
+        result = starlink_grpc.status_data()
+        status, alerts = result[0], result[2]
     except Exception as e:
         log.warning("status query failed: %r", e)
         return state
