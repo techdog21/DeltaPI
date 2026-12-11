@@ -455,8 +455,8 @@ def build_context(conn, rows, days, now):
         batt_temp_str = f"{tmax:.0f}°F"
         if tmin < 32:      # LiFePO4 must not charge below freezing
             btemp_class, btemp_label = "red", "Too cold to charge"
-        elif tmin < 40:
-            btemp_class, btemp_label = "yellow", "Cold"
+        elif tmin <= 41:   # the Pro batteries' heaters start at 41F when on a charger
+            btemp_class, btemp_label = "yellow", "Cold - heater range"
         elif tmax > 113:   # ~45°C
             btemp_class, btemp_label = "red", "Hot"
         else:

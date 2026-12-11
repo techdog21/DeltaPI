@@ -161,6 +161,7 @@ def summarize(label, mac, alias, raw):
             'capacity_ah': round(cap, 2),
             'temps_f': [raw[k] for k in sorted(raw) if k.startswith('temperature_')],
             'cells_v': [raw[k] for k in sorted(raw) if k.startswith('cell_voltage_')],
+            'status_words': raw.get('status_words'),
         }
     except Exception as e:
         log.warning(f"{label}: parse error: {e}")

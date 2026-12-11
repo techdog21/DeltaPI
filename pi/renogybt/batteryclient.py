@@ -18,6 +18,7 @@ class BatteryClient(BaseClient):
             {'register': 5000, 'words': 17, 'parser': self.parse_cell_volt_info},
             {'register': 5017, 'words': 17, 'parser': self.parse_cell_temp_info},
             {'register': 5042, 'words': 6, 'parser': self.parse_battery_info},
+            {'register': 5100, 'words': 9, 'parser': self.parse_status_flags},
             {'register': 5122, 'words': 8, 'parser': self.parse_device_info},
             {'register': 5223, 'words': 1, 'parser': self.parse_device_address}
         ]
@@ -47,6 +48,12 @@ class BatteryClient(BaseClient):
         data['remaining_charge'] = bytes_to_int(bs, 7, 4, scale = 0.001)
         data['capacity'] = bytes_to_int(bs, 11, 4, scale = 0.001)
         self.data.update(data)
+
+    def parse_status_flags(self, bs):
+        # Alarm and status registers 5100-5108, kept raw as 4-digit hex words.
+        # Which bit means "heater on" is not mapped yet; logging the raw words
+        # through a cold night is how we find it.
+        self.data['status_words'] = [f"{bytes_to_int(bs, 3 + i*2, 2):04x}" for i in range(9)]
 
     def parse_device_info(self, bs):
         data = {}

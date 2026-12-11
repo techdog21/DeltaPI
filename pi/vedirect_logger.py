@@ -696,6 +696,7 @@ def read_battery_state():
         "capacity_ah": bank.get("capacity_ah"),
         "per": [{"id": b.get("id"), "ok": b.get("ok"), "soc": b.get("soc"),
                  "current": b.get("current"), "temps_f": b.get("temps_f"),
+                 "status_words": b.get("status_words"),
                  "cell_delta": (round(max(b["cells_v"]) - min(b["cells_v"]), 3)
                                 if b.get("cells_v") else None)}
                 for b in s.get("batteries", [])],
