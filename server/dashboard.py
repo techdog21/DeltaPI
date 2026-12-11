@@ -444,8 +444,15 @@ def build_context(conn, rows, days, now):
 
     # Battery temperature, cell balance, time-to-full (from the measured feed)
     batt_temps, batt_deltas = [], []
+    heater_on, heater_known = [], False
     for p in (battery.get("per") if battery else None) or []:
         if p.get("ok"):
+            # BMS Status2 (register 5107, index 7 of status_words): bit 13 = heater on
+            words = p.get("status_words") or []
+            if len(words) > 7:
+                heater_known = True
+                if int(words[7], 16) & (1 << 13):
+                    heater_on.append(p.get("id"))
             batt_temps += [t for t in (p.get("temps_f") or []) if isinstance(t, (int, float))]
             if p.get("cell_delta") is not None:
                 batt_deltas.append(p["cell_delta"])
@@ -454,15 +461,18 @@ def build_context(conn, rows, days, now):
         tmin, tmax = min(batt_temps), max(batt_temps)
         batt_temp_str = f"{tmax:.0f}°F"
         if tmin < 32:      # LiFePO4 must not charge below freezing
-            btemp_class, btemp_label = "red", "Too cold to charge"
+            btemp_class, btemp_label = "red", "Freezing"
         elif tmin <= 41:   # the Pro batteries' heaters start at 41F when on a charger
-            btemp_class, btemp_label = "yellow", "Cold - heater range"
+            btemp_class, btemp_label = "yellow", "Cold"
         elif tmax > 113:   # ~45°C
             btemp_class, btemp_label = "red", "Hot"
         else:
             btemp_class, btemp_label = "green", "OK"
     else:
         batt_temp_str, btemp_class, btemp_label = "—", "gray", "n/a"
+
+    heater_class, heater_label = (("yellow", "On") if (batt_present and heater_known and heater_on)
+                                  else ("green", "Off"))
 
     if batt_present and batt_deltas:
         dmax = max(batt_deltas)
@@ -752,6 +762,7 @@ def build_context(conn, rows, days, now):
         "batt_per_display": batt_per_display, "batt_feed_class": batt_feed_class,
         "batt_feed_label": batt_feed_label, "ps_class": ps_class, "ps_label": ps_label,
         "batt_temp_str": batt_temp_str, "btemp_class": btemp_class, "btemp_label": btemp_label,
+        "heater_class": heater_class, "heater_label": heater_label,
         "cell_class": cell_class, "cell_label": cell_label,
         "house_load_str": house_load_str, "runtime_str": runtime_str, "ttf_str": ttf_str,
         "net_charge_str": net_charge_str, "net_charge_class": net_charge_class, "net_charge_label": net_charge_label,
@@ -1104,6 +1115,7 @@ def placeholder_context(days):
         "batt_per_display": "", "batt_feed_class": pc, "batt_feed_label": pl,
         "ps_class": pc, "ps_label": pl,
         "batt_temp_str": "—", "btemp_class": pc, "btemp_label": pl,
+        "heater_class": "green", "heater_label": "Off",
         "cell_class": pc, "cell_label": pl,
         "house_load_str": "—", "runtime_str": "—", "ttf_str": "—",
         "net_charge_str": "—", "net_charge_class": pc, "net_charge_label": pl,
