@@ -46,6 +46,43 @@ def _downsample(rows, max_points=CHART_MAX_POINTS):
     return sampled
 
 
+HEATER_BIT = 1 << 13        # BMS Status2 (register 5107, index 7 of status_words)
+HEATER_FRESH_S = 180        # same cutoff as a "Live" battery feed
+HEATER_LOOKBACK_S = 300     # window to find the two polls being compared
+
+
+def heater_pill(rows, now):
+    """Battery heater (class, label) from the newest-first log `rows`.
+
+    "On" needs the heater bit set in a battery's last two separate BLE polls: the
+    bit often flickers on for one poll with no warming after it, while sustained
+    runs warm the pack ~23F/hour. Several log rows repeat the same poll, so polls
+    are told apart by the battery timestamp. No fresh status words -> "Unknown".
+    """
+    polls = defaultdict(dict)   # battery id -> {poll time: heater bit set?}
+    for row in rows[:60]:
+        try:
+            battery = json.loads(row["data"]).get("battery") or {}
+            ts = ensure_utc(datetime.fromisoformat(battery["ts"]))
+            if (now - ts).total_seconds() > HEATER_LOOKBACK_S:
+                continue
+            for p in battery.get("per") or []:
+                words = p.get("status_words") or []
+                if p.get("ok") and len(words) > 7:
+                    polls[p.get("id")][ts] = bool(int(words[7], 16) & HEATER_BIT)
+        except Exception:
+            continue            # malformed row, or one without battery data
+    known = False
+    for seen in polls.values():
+        newest = sorted(seen, reverse=True)[:2]
+        if (now - newest[0]).total_seconds() > HEATER_FRESH_S:
+            continue
+        known = True
+        if len(newest) == 2 and all(seen[t] for t in newest):
+            return "yellow", "On"
+    return ("green", "Off") if known else ("gray", "Unknown")
+
+
 def build_context(conn, rows, days, now):
     """Compute the full template context for the dashboard from the queried log
     `rows` (newest-first), over the requested `days` window, as of `now` (UTC)."""
@@ -444,15 +481,8 @@ def build_context(conn, rows, days, now):
 
     # Battery temperature, cell balance, time-to-full (from the measured feed)
     batt_temps, batt_deltas = [], []
-    heater_on, heater_known = [], False
     for p in (battery.get("per") if battery else None) or []:
         if p.get("ok"):
-            # BMS Status2 (register 5107, index 7 of status_words): bit 13 = heater on
-            words = p.get("status_words") or []
-            if len(words) > 7:
-                heater_known = True
-                if int(words[7], 16) & (1 << 13):
-                    heater_on.append(p.get("id"))
             batt_temps += [t for t in (p.get("temps_f") or []) if isinstance(t, (int, float))]
             if p.get("cell_delta") is not None:
                 batt_deltas.append(p["cell_delta"])
@@ -471,8 +501,7 @@ def build_context(conn, rows, days, now):
     else:
         batt_temp_str, btemp_class, btemp_label = "—", "gray", "n/a"
 
-    heater_class, heater_label = (("yellow", "On") if (batt_present and heater_known and heater_on)
-                                  else ("green", "Off"))
+    heater_class, heater_label = heater_pill(rows, now)
 
     if batt_present and batt_deltas:
         dmax = max(batt_deltas)
@@ -1115,7 +1144,7 @@ def placeholder_context(days):
         "batt_per_display": "", "batt_feed_class": pc, "batt_feed_label": pl,
         "ps_class": pc, "ps_label": pl,
         "batt_temp_str": "—", "btemp_class": pc, "btemp_label": pl,
-        "heater_class": "green", "heater_label": "Off",
+        "heater_class": pc, "heater_label": pl,
         "cell_class": pc, "cell_label": pl,
         "house_load_str": "—", "runtime_str": "—", "ttf_str": "—",
         "net_charge_str": "—", "net_charge_class": pc, "net_charge_label": pl,
