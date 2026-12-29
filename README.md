@@ -24,7 +24,7 @@ runtime are derived from the **batteries' measured net current** (see
 
 ## Dashboard
 
-Six info panels (an even 3×2 grid), eight charts, and a readings table. Status pills are consistent:
+Six info panels (an even 3×2 grid), a per-battery details table, eight charts, and a readings table. Status pills are consistent:
 **green = good, yellow = warning, red = problem, gray = informational/idle** (except
 solar production, which has no "bad" state — green = producing, gray = off).
 
@@ -36,6 +36,9 @@ solar production, which has no "bad" state — green = producing, gray = off).
   **Sustainability Outlook** — Self-sufficient / Sustaining / Drawing down ~N days /
   Critical — fusing measured daily harvest vs. consumption with the solar forecast
   (see [Runtime & consumption](#runtime--consumption)).
+- **Battery Details** (per battery, over BLE): whether the BMS allows charging and
+  discharging and is asking for a charge, its voltage/current limits, cycle count, and
+  the heater, circuit-board and ambient temperatures.
 - **Starlink**: connection status, obstruction %, alerts (mast-not-vertical, thermal,
   roaming, water…), throughput, latency.
 - **Weather**: current conditions, cloud cover, tomorrow's charging outlook, freeze

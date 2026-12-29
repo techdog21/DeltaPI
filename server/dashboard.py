@@ -83,6 +83,61 @@ def heater_pill(rows, now):
     return ("green", "Off") if known else ("gray", "Unknown")
 
 
+BATT_DETAIL_ROWS = ("Charging allowed", "Discharging allowed", "Asking for charge",
+                    "Charge limit", "Discharge limit", "Charge cycles",
+                    "Heater sensor", "Circuit board", "Ambient sensor")
+
+
+def battery_details(battery, fresh):
+    """Per-battery BMS readings as (battery ids, [(row label, cells)]), each cell a
+    (pill class or "", text) pair.
+
+    Decodes the raw registers the Pi logs (see pi/renogybt/batteryclient.py):
+    charge_status = 5109, limits_raw = 5048-5052, aux_temps_raw = 5035-5041.
+    Anything a battery didn't answer, or a feed that isn't `fresh`, shows a dash
+    rather than an old state.
+    """
+    dash = ("", "—")
+
+    def flag(status, mask, yes, no):
+        if status is None:
+            return dash
+        return (yes, "Yes") if status & mask else (no, "No")
+
+    def limit(raw, v_idx, a_idx):
+        return ("", f"{raw[v_idx] / 10:.1f} V, {abs(raw[a_idx]) / 100:.0f} A") if raw else dash
+
+    def temp(raw, count_idx, idx):
+        # count_idx is how many such sensors the battery has; unfitted ones read 0
+        if not raw or (count_idx is not None and raw[count_idx] < 1):
+            return dash
+        return ("", f"{raw[idx] / 10 * 9 / 5 + 32:.1f}°F")
+
+    ids, columns = [], []
+    for n, p in enumerate((battery or {}).get("per") or [], 1):
+        ids.append(p.get("id") or p.get("label") or str(n))
+        usable = p if fresh and p.get("ok") else {}
+        try:
+            status = int(usable["charge_status"], 16)
+        except (KeyError, TypeError, ValueError):
+            status = None
+        limits, temps = usable.get("limits_raw"), usable.get("aux_temps_raw")
+        limits = limits if isinstance(limits, list) and len(limits) == 5 else None
+        temps = temps if isinstance(temps, list) and len(temps) == 7 else None
+        columns.append([
+            flag(status, 0x80, "green", "yellow"),
+            flag(status, 0x40, "green", "yellow"),
+            flag(status, 0x38, "yellow", "gray"),    # two "charge now" bits + full-charge request
+            limit(limits, 1, 3),
+            limit(limits, 2, 4),
+            ("", str(limits[0])) if limits else dash,
+            temp(temps, 4, 5),
+            temp(temps, None, 0),
+            temp(temps, 1, 2),
+        ])
+    return ids, [(label, [c[i] for c in columns]) for i, label in enumerate(BATT_DETAIL_ROWS)]
+
+
 def build_context(conn, rows, days, now):
     """Compute the full template context for the dashboard from the queried log
     `rows` (newest-first), over the requested `days` window, as of `now` (UTC)."""
@@ -503,6 +558,8 @@ def build_context(conn, rows, days, now):
         batt_temp_str, btemp_class, btemp_label = "—", "gray", "n/a"
 
     heater_class, heater_label = heater_pill(rows, now)
+    batt_detail_ids, batt_detail_rows = battery_details(
+        battery, batt_age_s is not None and batt_age_s < 180)
 
     if batt_present and batt_deltas:
         dmax = max(batt_deltas)
@@ -793,6 +850,7 @@ def build_context(conn, rows, days, now):
         "batt_feed_label": batt_feed_label, "ps_class": ps_class, "ps_label": ps_label,
         "batt_temp_str": batt_temp_str, "btemp_class": btemp_class, "btemp_label": btemp_label,
         "heater_class": heater_class, "heater_label": heater_label,
+        "batt_detail_ids": batt_detail_ids, "batt_detail_rows": batt_detail_rows,
         "cell_class": cell_class, "cell_label": cell_label,
         "house_load_str": house_load_str, "runtime_str": runtime_str, "ttf_str": ttf_str,
         "net_charge_str": net_charge_str, "net_charge_class": net_charge_class, "net_charge_label": net_charge_label,
@@ -1146,6 +1204,7 @@ def placeholder_context(days):
         "ps_class": pc, "ps_label": pl,
         "batt_temp_str": "—", "btemp_class": pc, "btemp_label": pl,
         "heater_class": pc, "heater_label": pl,
+        "batt_detail_ids": [], "batt_detail_rows": [],
         "cell_class": pc, "cell_label": pl,
         "house_load_str": "—", "runtime_str": "—", "ttf_str": "—",
         "net_charge_str": "—", "net_charge_class": pc, "net_charge_label": pl,

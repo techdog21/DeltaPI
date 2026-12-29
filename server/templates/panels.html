@@ -32,6 +32,25 @@
         <div class="metric"><span class="metric-label">Sustainability Outlook</span><span class="metric-value"><span id="outlookPill" class="pill {{ outlook_class }}">{{ outlook_label }}</span></span></div>
     </div>
 
+    <!-- Battery Details: per-battery BMS state, limits and extra temperatures -->
+    <div class="table-panel">
+        <h2>Battery Details</h2>
+        {% if batt_detail_ids %}
+        <table>
+            <thead><tr><th></th>{% for id in batt_detail_ids %}<th>Battery {{ id }}</th>{% endfor %}</tr></thead>
+            <tbody>
+            {% for label, cells in batt_detail_rows %}
+                <tr><td>{{ label }}</td>{% for cls, text in cells %}<td>{% if cls %}<span class="pill {{ cls }}">{{ text }}</span>{% else %}{{ text }}{% endif %}</td>{% endfor %}</tr>
+            {% endfor %}
+            </tbody>
+        </table>
+        {% elif booting %}
+        <p style="font-size:12px;"><span class="pill red">Loading…</span></p>
+        {% else %}
+        <p style="color:#666; font-size:12px;">No battery data available.</p>
+        {% endif %}
+    </div>
+
     <!-- Starlink -->
     <div class="panel">
         <h2>Starlink</h2>
