@@ -430,15 +430,16 @@ def build_context(conn, rows, days, now):
             runtime_str = fmt_runtime(-net_charge_w, usable_wh)   # actual draw from the pack
         else:
             runtime_str = "Charging" if net_charge_w >= 5 else "Not draining"
-        if net_charge_w >= 5:
-            net_charge_str = f"+{net_charge_w:.0f} W (+{net_charge_a:.1f} A)"
-            net_charge_class, net_charge_label = "green", "Into battery"
-        elif net_charge_w <= -5:
-            net_charge_str = f"{net_charge_w:.0f} W ({net_charge_a:.1f} A)"
-            net_charge_class, net_charge_label = "yellow", "From battery"
+        # The pill carries the direction, so the numbers are unsigned. Same 0.5 W
+        # cutoff as the runtime above: a small draw must not read as "Idle".
+        net_charge_str = f"{abs(net_charge_w):.0f} W ({abs(net_charge_a):.1f} A)"
+        if net_charge_w > 0.5:
+            net_charge_class, net_charge_label = "green", "Charging"
+        elif net_charge_w < -0.5:
+            net_charge_class, net_charge_label = "yellow", "Discharging"
         else:
-            net_charge_str = f"{net_charge_w:+.0f} W"
-            net_charge_class, net_charge_label = "gray", "Balanced"
+            net_charge_str = "0 W"
+            net_charge_class, net_charge_label = "gray", "Idle"
     else:
         avg_load_w = estimate_avg_load_w(conn, now) if parsed else None
         usable_wh = BATTERY_CAPACITY_WH * max(0, soc_percent - SOC_FLOOR) / 100 if parsed else 0
