@@ -162,6 +162,10 @@ def summarize(label, mac, alias, raw):
             'temps_f': [raw[k] for k in sorted(raw) if k.startswith('temperature_')],
             'cells_v': [raw[k] for k in sorted(raw) if k.startswith('cell_voltage_')],
             'status_words': raw.get('status_words'),
+            # Optional reads: None when the battery didn't answer that request
+            'charge_status': raw.get('charge_status'),
+            'limits_raw': raw.get('limits_raw'),
+            'aux_temps_raw': raw.get('aux_temps_raw'),
         }
     except Exception as e:
         log.warning(f"{label}: parse error: {e}")

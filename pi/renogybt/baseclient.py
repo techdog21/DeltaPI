@@ -8,12 +8,15 @@ from .utils import bytes_to_int, crc16_modbus, int_to_bytes
 # Base class that works with all Renogy family devices
 # Should be extended by each client with its own parsers and section definitions
 # Section example: {'register': 5000, 'words': 8, 'parser': self.parser_func}
+# Add 'optional': True for a register the device may not answer: a timeout there
+# ends the read and delivers what was already collected instead of dropping it.
 
 ALIAS_PREFIXES = ['BT-TH', 'RNGRBP', 'BTRIC']
 WRITE_SERVICE_UUID = "0000ffd0-0000-1000-8000-00805f9b34fb"
 NOTIFY_CHAR_UUID = "0000fff1-0000-1000-8000-00805f9b34fb"
 WRITE_CHAR_UUID  = "0000ffd1-0000-1000-8000-00805f9b34fb"
 READ_TIMEOUT = 15 # (seconds)
+OPTIONAL_READ_TIMEOUT = 4 # (seconds)
 READ_SUCCESS = 3
 READ_ERROR = 131
 
@@ -28,6 +31,7 @@ class BaseClient:
         self.device_id = self.config['device'].getint('device_id')
         self.sections = []
         self.section_index = 0
+        self.finished = False
         self.loop = None
         logging.info(f"Init {self.__class__.__name__}: {self.config['device']['alias']} => {self.config['device']['mac_addr']}")
 
@@ -62,6 +66,7 @@ class BaseClient:
         self.future.set_result('DONE')
 
     async def on_data_received(self, response):
+        if self.finished: return  # late reply to an optional read we gave up on
         if self.read_timeout and not self.read_timeout.cancelled(): self.read_timeout.cancel()
         operation = bytes_to_int(response, 1, 1)
 
@@ -95,6 +100,11 @@ class BaseClient:
         self.__safe_callback(self.on_data_callback, self.data)
 
     def on_read_timeout(self):
+        if self.sections[self.section_index].get('optional'):
+            logging.warning(f"no reply for optional register {self.sections[self.section_index]['register']}, finishing without it")
+            self.finished = True
+            self.on_read_operation_complete() # the data callback disconnects, as on a full read
+            return
         logging.error("on_read_timeout => Timed out! Please check your device_id!")
         self.stop()
 
@@ -108,7 +118,8 @@ class BaseClient:
         if self.device_id == None or len(self.sections) == 0:
             return logging.error("BaseClient cannot be used directly")
 
-        self.read_timeout = self.loop.call_later(READ_TIMEOUT, self.on_read_timeout)
+        timeout = OPTIONAL_READ_TIMEOUT if self.sections[index].get('optional') else READ_TIMEOUT
+        self.read_timeout = self.loop.call_later(timeout, self.on_read_timeout)
         request = self.create_generic_read_request(self.device_id, 3, self.sections[index]['register'], self.sections[index]['words']) 
         await self.ble_manager.characteristic_write_value(request)
 
