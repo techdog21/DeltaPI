@@ -374,10 +374,12 @@ def _render_panels(days):
     now = datetime.now(timezone.utc)
     since = now - timedelta(days=days)
     conn = get_db()
+    # A cursor, not fetchall(): build_context reads it row by row, because a long
+    # window doesn't fit in the server's memory.
     rows = conn.execute(
         "SELECT timestamp, received, data FROM logs WHERE timestamp >= ? ORDER BY timestamp DESC",
         (since.isoformat(),)
-    ).fetchall()
+    )
     ctx = build_context(conn, rows, days, now)
     ext_inputs = ctx.pop("ext_inputs")
     return render_template("panels.html", **ctx), ext_inputs

@@ -86,9 +86,9 @@ def estimate_avg_load_w(conn, now, hours=LOAD_WINDOW_HOURS):
     since = (now - timedelta(hours=hours)).isoformat()
     pts = []  # (timestamp, voltage, h19_kwh)
     try:
-        rows = conn.execute(
+        rows = conn.execute(   # read row by row below, to keep memory flat
             "SELECT data FROM logs WHERE timestamp >= ? ORDER BY timestamp ASC", (since,)
-        ).fetchall()
+        )
     except Exception:
         return None
     for (raw,) in rows:

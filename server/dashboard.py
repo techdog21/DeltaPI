@@ -10,10 +10,13 @@ placeholder_context supplies the instant page shell. Pure compute — no request
 handling, no HTML shell (that lives in templates/index.html).
 """
 import json
+import math
 import re
+from array import array
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from collections import defaultdict
+from itertools import chain, islice
 from dateutil.parser import parse as parse_date
 from markupsafe import escape
 
@@ -34,16 +37,23 @@ from db import get_disk_status, get_active_location, occupied_day_set
 CHART_MAX_POINTS = 600
 
 
-def _downsample(rows, max_points=CHART_MAX_POINTS):
-    """Stride-sample a chronological list down to ~max_points for the charts,
-    always keeping the newest point so the right edge stays current."""
-    stride = max(1, len(rows) // max_points)
-    if stride == 1:
-        return rows
-    sampled = rows[::stride]
-    if sampled[-1] is not rows[-1]:
-        sampled.append(rows[-1])
-    return sampled
+def _sample_indexes(n, max_points=CHART_MAX_POINTS):
+    """Oldest-to-newest positions of ~max_points evenly spaced entries in a
+    newest-first series of length `n`, always keeping the newest (position 0) so
+    the right edge of the charts stays current."""
+    if not n:
+        return []
+    picked = list(range(n - 1, -1, -max(1, n // max_points)))
+    if picked[-1] != 0:
+        picked.append(0)
+    return picked
+
+
+def _iso(epoch):
+    return datetime.fromtimestamp(epoch, timezone.utc).isoformat()
+
+
+HEAD_ROWS = 60              # newest log rows kept whole, for the "current state" panels
 
 
 HEATER_BIT = 1 << 13        # BMS Status2 (register 5107, index 7 of status_words)
@@ -60,7 +70,7 @@ def heater_pill(rows, now):
     are told apart by the battery timestamp. No fresh status words -> "Unknown".
     """
     polls = defaultdict(dict)   # battery id -> {poll time: heater bit set?}
-    for row in rows[:60]:
+    for row in rows[:HEAD_ROWS]:
         try:
             battery = json.loads(row["data"]).get("battery") or {}
             ts = ensure_utc(datetime.fromisoformat(battery["ts"]))
@@ -140,8 +150,14 @@ def battery_details(battery, fresh):
 
 def build_context(conn, rows, days, now):
     """Compute the full template context for the dashboard from the queried log
-    `rows` (newest-first), over the requested `days` window, as of `now` (UTC)."""
-    parsed = []
+    `rows` (newest-first), over the requested `days` window, as of `now` (UTC).
+
+    `rows` may be a live cursor and is read once, one row at a time: a long window
+    is hundreds of MB of JSON, more than the server's memory. Only the newest rows
+    are kept whole; the rest is reduced to daily totals and packed number columns."""
+    row_iter = iter(rows)
+    rows = list(islice(row_iter, HEAD_ROWS))
+    parsed = []        # the newest few frames, newest-first
     since = now - timedelta(days=days)
 
     # Logger status
@@ -176,15 +192,27 @@ def build_context(conn, rows, days, now):
         server_log("GET", f"Failed to fetch Pi status: {e}", "warning")
 
     # Parse logs
-    batt_series = []  # (ts, soc%, house_load_w) for frames carrying measured battery data
-    sl_history = []   # (row_ts, up?) per frame carrying Starlink data, newest-first —
-                      # captured here so the streak walk below needn't re-parse every row
-    for row in rows:
+    # Chart columns, newest-first, 8 bytes per value.
+    c_ts, c_v, c_i, c_ppv = array("d"), array("d"), array("d"), array("q")
+    # The same for frames carrying measured battery data (NaN = no temperature).
+    b_ts, b_soc, b_house, b_temp = array("d"), array("d"), array("d"), array("d")
+    daily_h20 = {}                      # UTC day -> H20, the day's last (newest) reading
+    daily_cons_wh = defaultdict(float)  # UTC day -> measured house load, integrated
+    later_dt, later_house = None, None  # the battery frame just after the current one
+    # Starlink streak: how far back the newest frame's up/down state reaches.
+    sl_cur_up, streak_start, streak_ended = None, None, False
+    for row in chain(rows, row_iter):
         try:
             data = json.loads(row["data"])
             sl_frame = data.get("starlink")
             if sl_frame:
-                sl_history.append((row["timestamp"], _sl_up(sl_frame)))
+                sl_frame_up = _sl_up(sl_frame)
+                if sl_cur_up is None:
+                    sl_cur_up = sl_frame_up
+                if sl_frame_up != sl_cur_up:
+                    streak_ended = True          # found the transition
+                elif not streak_ended:
+                    streak_start = row["timestamp"]
             ts = data.get("timestamp", row["timestamp"])
             ts_dt = ensure_utc(datetime.fromisoformat(ts))
             if ts_dt < since:
@@ -198,19 +226,35 @@ def build_context(conn, rows, days, now):
             err = data.get("ERR", "0")
             h20 = clean_int(data.get("H20", 0)) / 100
             h21 = clean_int(data.get("H21", 0))
-            parsed.append((ts, v, i, ppv, vpv, load, cs, err, h20, h21))
+            if len(parsed) < 5:                  # the readings table shows five
+                parsed.append((ts, v, i, ppv, vpv, load, cs, err, h20, h21))
+            c_ts.append(ts_dt.timestamp())
+            c_v.append(v)
+            c_i.append(i)
+            c_ppv.append(ppv)
+            daily_h20.setdefault(ts_dt.date().isoformat(), h20)
             bat = data.get("battery")
             if bat and bat.get("soc") is not None:
                 # true house load = MPPT output (V*I) minus battery net power
                 house = max(0, round(v * i - (bat.get("power") or 0), 1))
                 temps = [t for p in (bat.get("per") or []) if p.get("ok")
                          for t in (p.get("temps_f") or []) if isinstance(t, (int, float))]
-                batt_series.append((ts, bat["soc"], house, max(temps) if temps else None))
+                soc = float(bat["soc"])      # may raise: convert before any append
+                b_ts.append(ts_dt.timestamp())
+                b_soc.append(soc)
+                b_house.append(house)
+                b_temp.append(max(temps) if temps else math.nan)
+                # Trapezoidal-integrate the measured house load per day, skipping
+                # gaps > 30 min so feed downtime isn't counted as usage.
+                if later_dt is not None:
+                    dt_h = (later_dt - ts_dt).total_seconds() / 3600
+                    if 0 < dt_h < 0.5:
+                        daily_cons_wh[later_dt.date().isoformat()] += (later_house + house) / 2 * dt_h
+                later_dt, later_house = ts_dt, house
         except Exception as e:
             server_log("GET", f"Skipping row due to error: {e}", "warning")
 
     # Metrics
-    parsed_chrono = []
     if not parsed:
         latest_voltage = "N/A"
         latest_vpv = 0
@@ -220,8 +264,7 @@ def build_context(conn, rows, days, now):
         voltages = [p[1] for p in parsed]
         currents = [p[2] for p in parsed]
         latest_voltage = f"{voltages[0]:.2f} V"
-        parsed_chrono = list(reversed(parsed))
-        table_data = parsed_chrono[-5:] if len(parsed_chrono) > 5 else parsed_chrono
+        table_data = list(reversed(parsed))
         latest_vpv = parsed[0][4]
         # Panel VOLTAGE only indicates electrical status, NOT sunlight — panels hold
         # high voltage even in clouds/rain while producing almost no power. Actual
@@ -240,22 +283,13 @@ def build_context(conn, rows, days, now):
 
     existing_days = conn.execute("SELECT COUNT(DISTINCT DATE(timestamp)) FROM logs").fetchone()[0]
 
-    # Daily energy (H20) aggregation
-    daily_h20 = defaultdict(float)
-    for row in reversed(parsed):
-        try:
-            ts = datetime.fromisoformat(row[0])
-            day = ts.date().isoformat()
-            daily_h20[day] = row[8]
-        except Exception:
-            continue
-
+    # Daily energy (H20)
     h20_days = sorted(daily_h20.keys())
     h20_values = [round(daily_h20[day], 2) for day in h20_days]
 
     # Voltage / power charts — downsampled to ~CHART_MAX_POINTS. Aggregates
     # (daily kWh, daily consumption) still integrate over the full data.
-    chart_rows = _downsample(parsed_chrono)
+    chart_rows = [(_iso(c_ts[k]), c_v[k], c_i[k], c_ppv[k]) for k in _sample_indexes(len(c_ts))]
     voltage_timestamps, voltage_values = build_voltage_series(chart_rows)
     timestamps = [fmt_mt(p[0]) for p in chart_rows]
     powers = [p[3] for p in chart_rows]                          # PPV (panel input)
@@ -263,31 +297,17 @@ def build_context(conn, rows, days, now):
     today_yield = parsed[0][8] if parsed else 0                  # H20, kWh produced today
 
     # Battery charts (measured) — chronological; only frames carrying battery data.
-    batt_chrono = list(reversed(batt_series))
-    batt_sampled = _downsample(batt_chrono)
-    batt_times = [fmt_mt(b[0]) for b in batt_sampled]
-    batt_soc_values = [b[1] for b in batt_sampled]
-    batt_load_values = [b[2] for b in batt_sampled]
-    batt_temp_values = [b[3] for b in batt_sampled]
+    batt_sampled = _sample_indexes(len(b_ts))
+    batt_times = [fmt_mt(_iso(b_ts[k])) for k in batt_sampled]
+    batt_soc_values = [b_soc[k] for k in batt_sampled]
+    batt_load_values = [b_house[k] for k in batt_sampled]
+    batt_temp_values = [None if math.isnan(b_temp[k]) else b_temp[k] for k in batt_sampled]
     SOC_DANGER = 20  # red floor line: regularly draining below this shortens LiFePO4 life
     FREEZE_F = 32    # red line on the temp chart: LiFePO4 must not charge below freezing
     # Daily-energy chart: scale to the data instead of a fixed 1.6 ceiling
     h20_ymax = max([round(max(h20_values) * 1.25, 1), 0.5]) if h20_values else 1.6
 
-    # Daily consumption (kWh) — trapezoidal-integrate measured house load per day,
-    # skipping gaps > 30 min so feed downtime isn't counted as usage.
-    daily_cons_wh = defaultdict(float)
-    prev_t, prev_p = None, None
-    for b in batt_chrono:
-        try:
-            t = datetime.fromisoformat(b[0])
-        except Exception:
-            continue
-        if prev_t is not None:
-            dt_h = (t - prev_t).total_seconds() / 3600
-            if 0 < dt_h < 0.5:
-                daily_cons_wh[t.date().isoformat()] += (b[2] + prev_p) / 2 * dt_h
-        prev_t, prev_p = t, b[2]
+    # Daily consumption (kWh), integrated in the parse loop
     cons_days = sorted(daily_cons_wh.keys())
     cons_values = [round(daily_cons_wh[d] / 1000, 2) for d in cons_days]
 
@@ -468,7 +488,7 @@ def build_context(conn, rows, days, now):
             # the instantaneous MPPT-minus-battery load jitters. Average the
             # per-frame house load over the most recent frames (~3 min, spanning a
             # few poll cycles) for a steady number instead of the noisy latest one.
-            recent_house = [b[2] for b in batt_series[:12]]   # batt_series is newest-first
+            recent_house = b_house[:12]                       # newest-first
             house_load_w = (sum(recent_house) / len(recent_house)) if recent_house \
                 else max(0, mppt_out_w - (battery.get("power") or 0))
             house_load_a = house_load_w / v if v else 0
@@ -626,22 +646,14 @@ def build_context(conn, rows, days, now):
     else:
         sl_status_class, sl_status_label = "yellow", str(starlink.get("state") or "?").title()
 
-    # How long Starlink has held its current up/down state: walk the per-frame
-    # up/down flags captured in the parse loop (newest-first) until the state flips.
+    # How long Starlink has held its current up/down state (tracked in the parse loop).
     sl_streak_html = ""
     if starlink:
         cur_up = _sl_up(starlink)
-        streak_start, hit_edge = None, True
-        for r_ts, r_up in sl_history:
-            if r_up == cur_up:
-                streak_start = r_ts          # extend the streak back to this frame
-            else:
-                hit_edge = False             # found the transition
-                break
         if streak_start:
             try:
                 mins = (now - ensure_utc(datetime.fromisoformat(streak_start))).total_seconds() / 60
-                pre = "≥" if hit_edge else ""          # ≥ means the streak predates our window
+                pre = "" if streak_ended else "≥"      # ≥ means the streak predates our window
                 lbl = "Online for" if cur_up else "Offline for"
                 sl_streak_html = f'<div class="metric"><span class="metric-label">{lbl}</span><span class="metric-value">{pre}{humanize_minutes(mins)}</span></div>'
             except Exception:
